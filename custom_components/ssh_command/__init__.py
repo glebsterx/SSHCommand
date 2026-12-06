@@ -1,60 +1,85 @@
 import logging
 
 import voluptuous as vol
-
-from homeassistant.core import ServiceCall
-from homeassistant.const import CONF_HOST, CONF_PORT, CONF_USERNAME, CONF_PASSWORD
+from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers import config_validation as cv
-from paramiko import AutoAddPolicy, RSAKey, SSHClient
+from paramiko import AutoAddPolicy, SSHClient
 
 _LOGGER = logging.getLogger(__name__)
 
-DOMAIN = 'ssh_command'
+DOMAIN = "ssh_command"
 
-SSH_COMMAND_SCHEMA = vol.All(
-    vol.Schema({
-        vol.Optional(CONF_HOST): cv.string,
-        vol.Optional(CONF_PORT): cv.string,
-        vol.Optional(CONF_USERNAME): cv.string,
-        vol.Optional(CONF_PASSWORD): cv.string,
-    }, extra=vol.PREVENT_EXTRA))
+DEFAULT_SCHEMA = vol.Schema(
+    {
+        vol.Optional("host", default="172.17.0.1"): cv.string,
+        vol.Optional("port", default=22): cv.port,
+        vol.Optional("user", default="root"): cv.string,
+        vol.Optional("pass"): cv.string,
+        vol.Optional("private_key"): vol.Any(cv.string, cv.ensure_list),
+        vol.Optional("passphrase"): cv.string,
+        vol.Optional("timeout"): cv.positive_int,
+    },
+    extra=vol.PREVENT_EXTRA,
+)
 
-CONFIG_SCHEMA = vol.Schema({
-    DOMAIN: SSH_COMMAND_SCHEMA
-}, extra=vol.ALLOW_EXTRA)
+CONFIG_SCHEMA = vol.Schema({DOMAIN: DEFAULT_SCHEMA}, extra=vol.ALLOW_EXTRA)
 
-def setup(hass, hass_config):
-    hass.data[DOMAIN] = hass_config.get(DOMAIN, {})
-    async def exec_command(call: ServiceCall):
-        host = call.data.get('host', hass.data[DOMAIN].get(CONF_HOST, '172.17.0.1'))
-        port = call.data.get('port', hass.data[DOMAIN].get(CONF_PORT, 22))
-        username = call.data.get('user', hass.data[DOMAIN].get(CONF_USERNAME, 'pi'))
-        password = call.data.get('pass', hass.data[DOMAIN].get(CONF_PASSWORD, 'raspberry'))
-        command = call.data.get('command')
-        ssh_private_key_path = call.data.get('ssh_private_key_path')
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    default = config.get(DOMAIN) or DEFAULT_SCHEMA({})
+
+    def exec_command(call: ServiceCall) -> dict:
+        kwargs = default | call.data
+        kwargs["hostname"] = kwargs.pop("host")
+        kwargs["username"] = kwargs.pop("user")
+        kwargs["password"] = kwargs.pop("pass", None)
+        kwargs["key_filename"] = kwargs.pop("private_key", None)
+
+        commands = kwargs.pop("command")
+        if isinstance(commands, str):
+            commands = [commands]
 
         client = SSHClient()
         client.set_missing_host_key_policy(AutoAddPolicy())
 
-        if ssh_private_key_path:
-            try:
-                key = RSAKey.from_private_key_file(ssh_private_key_path)
-                client.connect(host, port, username, pkey=key)
-            except Exception as e:
-                _LOGGER.error(f"Failed to connect using SSH key: {e}")
-                return
-        else:
-            # Use password for authentication if SSH key is not provided
-            client.connect(host, port, username, password)
+        try:
+            client.connect(**kwargs)
 
-        stdin, stdout, stderr = client.exec_command(command)
-        data = stdout.read()
-        stderr.read()
-        client.close()
+            for command in commands:
+                _, stdout, stderr = client.exec_command(
+                    command, timeout=kwargs.get("timeout")
+                )
 
-        _LOGGER.info(data)
+            # noinspection PyUnboundLocalVariable
+            return {
+                "stdout": stdout.read().decode("utf-8"),
+                "stderr": stderr.read().decode("utf-8"),
+            }
 
-    hass.services.register(DOMAIN, 'exec_command', exec_command)
+        except TimeoutError as e:
+            _LOGGER.error(f"Command execution timeout")
+            return {"error": repr(e)}
+
+        except Exception as e:
+            _LOGGER.error(f"Failed to connect: {repr(e)}")
+            return {"error": repr(e)}
+
+        finally:
+            client.close()
+
+    try:
+        # ServiceResponse from Hass 2023.7
+        # https://github.com/home-assistant/core/blob/2023.7.0/homeassistant/core.py
+        from homeassistant.core import SupportsResponse
+
+        hass.services.async_register(
+            DOMAIN,
+            "exec_command",
+            exec_command,
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+    except ImportError:
+        hass.services.async_register(DOMAIN, "exec_command", exec_command)
 
     return True
 

@@ -1,40 +1,39 @@
 exec_command:
-  name: Execute command
-  description: 'Execute SSH command'
   fields:
-    host:
-      default: 172.17.0.1
-      example: 172.17.0.1
-      selector:
-        text:
-
-    port:
-      default: 22
-      example: 22
-      selector:
-        number:
-          min: 1
-          max: 65535
-
-    user:
-      default: pi
-      example: pi
-      selector:
-        text:
-
-    pass:
-      default: raspberry
-      example: raspberry
-      selector:
-        text:
-
     command:
       example: ls -la
       required: true
       selector:
         text:
-
-    ssh_private_key_path:
+    host:
+      example: 172.17.0.1
+      selector:
+        text:
+    port:
+      example: 22
+      selector:
+        number:
+          min: 1
+          max: 65535
+    user:
+      example: root
+      selector:
+        text:
+    pass:
+      example: secret
+      selector:
+        text:
+    private_key:
       example: /config/ssh/id_rsa
       selector:
         text:
+    passphrase:
+      example: secret
+      selector:
+        text:
+    timeout:
+      example: 5
+      selector:
+        number:
+          min: 1
+          max: 60
